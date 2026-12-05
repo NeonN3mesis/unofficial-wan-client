@@ -5,6 +5,7 @@
   "license": "MIT",
   "author": "Scott",
   "description": "Unofficial Linux-first desktop client for watching the WAN Show from Floatplane with optional background auto-watch scheduling.",
+  "desktopName": "unofficial-wan-client",
   "type": "module",
   "main": "apps/desktop/dist/apps/desktop/src/main.js",
   "engines": {
@@ -26,6 +27,7 @@
     "build:web": "vite build --config apps/web/vite.config.ts",
     "build:desktop": "tsc -p apps/desktop/tsconfig.json",
     "dist:linux": "npm run build && node scripts/run-electron-builder.mjs --linux AppImage --publish never",
+    "smoke:desktop": "npm run build && node scripts/smoke-desktop.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -73,6 +75,7 @@
       "target": [
         "AppImage"
       ],
+      "syncDesktopName": true,
       "category": "AudioVideo"
     }
   }

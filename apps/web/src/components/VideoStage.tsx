@@ -251,6 +251,7 @@ function VideoStageInner({
   const lastSourceRefreshRequestAtRef = useRef(0);
   const lastIvsEmergencyCatchUpAtRef = useRef(0);
   const autoplayRecoveryAttemptedRef = useRef(false);
+  const playbackDiagnosticLastAtRef = useRef<Record<string, number>>({});
   const userPausedRef = useRef(false);
   const hasPlayedSinceSourceLoadRef = useRef(false);
   const suspendPauseTrackingRef = useRef(false);
@@ -303,6 +304,45 @@ function VideoStageInner({
     message: null
   });
 
+  function reportPlaybackDiagnostic(event: string, details: Record<string, unknown> = {}) {
+    const now = Date.now();
+    const noisyEvent = event === "waiting" || event === "stalled" || event === "buffering";
+    const lastReportedAt = playbackDiagnosticLastAtRef.current[event] ?? 0;
+
+    if (noisyEvent && now - lastReportedAt < 5_000) {
+      return;
+    }
+
+    playbackDiagnosticLastAtRef.current[event] = now;
+    const element = videoRef.current;
+    const safeSourceUrl = activeSourceUrl
+      ? (() => {
+          try {
+            const parsed = new URL(activeSourceUrl, window.location.href);
+            return `${parsed.origin}${parsed.pathname}`;
+          } catch {
+            return activeSourceUrl.split("?")[0];
+          }
+        })()
+      : null;
+
+    window.desktopBridge?.reportPlaybackEvent({
+      event,
+      capturedAt: new Date(now).toISOString(),
+      launchSequence,
+      liveStatus: liveState?.status ?? null,
+      playbackEngine,
+      sourceKind: sourceKind ?? null,
+      sourceUrl: safeSourceUrl,
+      muted: element?.muted ?? null,
+      paused: element?.paused ?? null,
+      readyState: element?.readyState ?? null,
+      networkState: element?.networkState ?? null,
+      currentTime: element && Number.isFinite(element.currentTime) ? element.currentTime : null,
+      ...details
+    });
+  }
+
   function updateRecoveryState(nextState: PlaybackRecoveryState) {
     setRecoveryState((current) => {
       if (current.state === nextState.state && current.message === nextState.message) {
@@ -343,17 +383,33 @@ function VideoStageInner({
     }
 
     autoplayRecoveryAttemptedRef.current = true;
+    reportPlaybackDiagnostic("autoplay-recovery-muted", { message });
     setPlayerMuted(true);
     element.muted = true;
     ivsRef.current?.setMuted(true);
     setAutoplayNotice(message);
 
     if (ivsRef.current) {
+      reportPlaybackDiagnostic("play-request", { player: "ivs", recovery: "muted" });
       ivsRef.current.play();
       return;
     }
 
-    void element.play().catch(() => {
+    reportPlaybackDiagnostic("play-request", { player: "html-media", recovery: "muted" });
+    void element.play().then(() => {
+      reportPlaybackDiagnostic("play-resolved", { player: "html-media", recovery: "muted" });
+    }).catch((error: unknown) => {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      reportPlaybackDiagnostic("play-rejected", {
+        player: "html-media",
+        recovery: "muted",
+        message: errorMessage
+      });
+
+      if (/interrupted by a new load request/i.test(errorMessage)) {
+        return;
+      }
+
       setAutoplayNotice(
         "Browser autoplay rules blocked playback. Bring this tab forward if the stream does not start."
       );
@@ -412,6 +468,7 @@ function VideoStageInner({
       playbackIdentity !== lastLoadedPlaybackIdentityRef.current ||
       playbackReloadSequence > lastAppliedReloadSequenceRef.current
     ) {
+      const previousPlaybackIdentity = lastLoadedPlaybackIdentityRef.current;
       userPausedRef.current = false;
       hasPlayedSinceSourceLoadRef.current = false;
       lastLoadedPlaybackIdentityRef.current = playbackIdentity;
@@ -420,6 +477,10 @@ function VideoStageInner({
       recentRebufferTimestampsRef.current = [];
       setActiveSourceUrl(resolvedSourceUrl);
       setActiveSourceLoadSequence((current) => current + 1);
+      reportPlaybackDiagnostic("source-selected", {
+        reloadSequence: playbackReloadSequence,
+        sourceChanged: playbackIdentity !== previousPlaybackIdentity
+      });
     }
   }, [playbackIdentity, playbackReloadSequence, resolvedSourceUrl]);
 
@@ -533,9 +594,23 @@ function VideoStageInner({
     element.volume = clampVolume(playerVolumeRef.current);
 
     if (ivsRef.current) {
+      reportPlaybackDiagnostic("play-request", { player: "ivs", ignoreUserPause: Boolean(options.ignoreUserPause) });
       ivsRef.current.play();
     } else {
-      void element.play().catch(() => {
+      reportPlaybackDiagnostic("play-request", { player: "html-media", ignoreUserPause: Boolean(options.ignoreUserPause) });
+      void element.play().then(() => {
+        reportPlaybackDiagnostic("play-resolved", { player: "html-media" });
+      }).catch((error: unknown) => {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        reportPlaybackDiagnostic("play-rejected", {
+          player: "html-media",
+          message: errorMessage
+        });
+
+        if (/interrupted by a new load request/i.test(errorMessage)) {
+          return;
+        }
+
         if (!element.muted) {
           attemptMutedAutoplayRecovery(
             "Background autoplay started muted so the stream could launch reliably. Unmute when ready."
@@ -812,6 +887,7 @@ function VideoStageInner({
     }
 
     canPlayHandler = () => {
+      reportPlaybackDiagnostic("canplay");
       updateRecoveryState({
         state: "idle",
         message: null
@@ -819,6 +895,7 @@ function VideoStageInner({
       tryStartPlayback();
     };
     playingHandler = () => {
+      reportPlaybackDiagnostic("playing");
       hasPlayedSinceSourceLoadRef.current = true;
       userPausedRef.current = false;
       updateRecoveryState({
@@ -827,6 +904,13 @@ function VideoStageInner({
       });
     };
     pauseHandler = () => {
+      reportPlaybackDiagnostic("pause", {
+        treatedAsUserPause: shouldTreatPauseAsUserPause({
+          pauseTrackingSuspended: suspendPauseTrackingRef.current,
+          playbackEnded: element.ended,
+          hasPlayedSinceSourceLoad: hasPlayedSinceSourceLoadRef.current
+        })
+      });
       if (
         !shouldTreatPauseAsUserPause({
           pauseTrackingSuspended: suspendPauseTrackingRef.current,
@@ -844,6 +928,7 @@ function VideoStageInner({
       });
     };
     waitingHandler = () => {
+      reportPlaybackDiagnostic("waiting");
       if (liveState?.status !== "live") {
         return;
       }
@@ -855,6 +940,7 @@ function VideoStageInner({
       });
     };
     stalledHandler = () => {
+      reportPlaybackDiagnostic("stalled");
       updateRecoveryState({
         state: "recovering-network",
         message: "Playback stalled. Reconnecting to the live stream now."
@@ -862,6 +948,12 @@ function VideoStageInner({
     };
     errorHandler = () => {
       const decision = classifyHtmlMediaError(element.error);
+      reportPlaybackDiagnostic("media-error", {
+        code: element.error?.code ?? null,
+        message: element.error?.message ?? null,
+        recoveryKind: decision.kind,
+        recoveryMessage: decision.message
+      });
       updateRecoveryState({
         state: getRecoveryStateForErrorKind(decision.kind),
         message: decision.message
@@ -879,6 +971,7 @@ function VideoStageInner({
     setAutoplayNotice(null);
 
     if (playbackEngine === "ivs" && sourceKind === "hls" && isIvsPlayerSupported) {
+      reportPlaybackDiagnostic("player-created", { player: "ivs" });
       activeIvs = createIvsPlayer({
         wasmWorker: ivsWasmWorkerUrl,
         wasmBinary: ivsWasmBinaryUrl,
@@ -902,6 +995,9 @@ function VideoStageInner({
       applyIvsStabilityTuning();
 
       onIvsEvent(IvsPlayerState.READY, () => {
+        reportPlaybackDiagnostic("ivs-ready", {
+          sessionId: activeIvs?.getSessionId() ?? null
+        });
         updateRecoveryState({
           state: "idle",
           message: null
@@ -916,18 +1012,21 @@ function VideoStageInner({
         );
       });
       onIvsEvent(IvsPlayerState.PLAYING, () => {
+        reportPlaybackDiagnostic("ivs-playing", { player: "ivs" });
         updateRecoveryState({
           state: "idle",
           message: null
         });
       });
       onIvsEvent(IvsPlayerState.BUFFERING, () => {
+        reportPlaybackDiagnostic("buffering", { player: "ivs" });
         updateRecoveryState({
           state: "buffering",
           message: "The IVS player is buffering while staying near the live edge."
         });
       });
       onIvsEvent(IvsPlayerEventType.REBUFFERING, () => {
+        reportPlaybackDiagnostic("rebuffering", { player: "ivs" });
         recordRebuffer();
         updateRecoveryState({
           state: "recovering-network",
@@ -950,11 +1049,13 @@ function VideoStageInner({
         );
       });
       onIvsEvent(IvsPlayerEventType.PLAYBACK_BLOCKED, () => {
+        reportPlaybackDiagnostic("autoplay-blocked", { player: "ivs", reason: "playback-blocked" });
         attemptMutedAutoplayRecovery(
           "Background autoplay started muted so the stream could launch reliably. Unmute when ready."
         );
       });
       onIvsEvent(IvsPlayerEventType.AUDIO_BLOCKED, () => {
+        reportPlaybackDiagnostic("autoplay-blocked", { player: "ivs", reason: "audio-blocked" });
         attemptMutedAutoplayRecovery(
           "Background autoplay started muted so the stream could launch reliably. Unmute when ready."
         );
@@ -963,6 +1064,13 @@ function VideoStageInner({
         const decision = classifyIvsPlaybackError({
           type: payload.type,
           message: payload.message
+        });
+
+        reportPlaybackDiagnostic("ivs-error", {
+          type: payload.type ?? null,
+          message: payload.message ?? null,
+          recoveryKind: decision.kind,
+          recoveryMessage: decision.message
         });
 
         updateRecoveryState({
@@ -1057,6 +1165,7 @@ function VideoStageInner({
         }
 
         if (Hls.isSupported()) {
+          reportPlaybackDiagnostic("player-created", { player: "hls" });
           const useLowLatencyProfile = latencyTarget === "low";
           activeHls = new Hls({
             startPosition: -1,
@@ -1175,6 +1284,7 @@ function VideoStageInner({
           return;
         }
 
+        reportPlaybackDiagnostic("player-created", { player: "native" });
         videoRef.current.src = activeSourceUrl;
         tryStartPlayback();
       });
@@ -1212,6 +1322,7 @@ function VideoStageInner({
       };
     }
 
+    reportPlaybackDiagnostic("player-created", { player: "native" });
     element.src = activeSourceUrl;
     tryStartPlayback();
 

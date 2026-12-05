@@ -9,6 +9,7 @@ import type {
   DesktopPreferences,
   DesktopSimulationSettings,
   DesktopState,
+  DesktopDiagnosticsSnapshot,
   LaunchReason
 } from "../../../packages/shared/src/index.js";
 import {
@@ -45,6 +46,7 @@ const {
   nativeImage,
   powerMonitor,
   powerSaveBlocker,
+  clipboard,
   screen,
   shell
 } = electron;
@@ -140,6 +142,8 @@ let lastRendererHeartbeat: Record<string, unknown> | null = null;
 let lastRendererIssue: Record<string, unknown> | null = null;
 let lastHangDiagnosticAt = 0;
 let autoWatchDiagnosticsFilePath: string | undefined;
+const MAX_AUTO_WATCH_DIAGNOSTICS_BYTES = 2 * 1024 * 1024;
+const MAX_RECENT_DIAGNOSTIC_EVENTS = 80;
 
 function getAppOrigin(): string {
   if (!serverRuntime) {
@@ -363,11 +367,62 @@ function appendAutoWatchDiagnostic(event: AutoWatchDiagnosticEvent) {
     appVersion: app.getVersion()
   };
 
-  void fs
-    .appendFile(autoWatchDiagnosticsFilePath, `${JSON.stringify(payload)}\n`, { mode: 0o600 })
+  void rotateAutoWatchDiagnosticsIfNeeded()
+    .then(() => fs.appendFile(autoWatchDiagnosticsFilePath!, `${JSON.stringify(payload)}\n`, { mode: 0o600 }))
     .catch((error) => {
       console.error("Failed to append auto-watch diagnostics", error);
     });
+}
+
+async function rotateAutoWatchDiagnosticsIfNeeded() {
+  if (!autoWatchDiagnosticsFilePath) {
+    return;
+  }
+
+  try {
+    const stats = await fs.stat(autoWatchDiagnosticsFilePath);
+
+    if (stats.size >= MAX_AUTO_WATCH_DIAGNOSTICS_BYTES) {
+      await fs.rename(autoWatchDiagnosticsFilePath, `${autoWatchDiagnosticsFilePath}.1`).catch(() => undefined);
+    }
+  } catch {
+    // The diagnostics file may not exist on first launch.
+  }
+}
+
+async function readDesktopDiagnostics(): Promise<DesktopDiagnosticsSnapshot> {
+  const recentEvents: DesktopDiagnosticsSnapshot["recentEvents"] = [];
+
+  if (autoWatchDiagnosticsFilePath) {
+    try {
+      const lines = (await fs.readFile(autoWatchDiagnosticsFilePath, "utf8"))
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .slice(-MAX_RECENT_DIAGNOSTIC_EVENTS);
+
+      for (const line of lines) {
+        try {
+          const parsed = JSON.parse(line) as DesktopDiagnosticsSnapshot["recentEvents"][number];
+          if (parsed.event && parsed.at) {
+            recentEvents.push(parsed);
+          }
+        } catch {
+          // Ignore a partial line left by an interrupted write.
+        }
+      }
+    } catch {
+      // Return an empty snapshot when diagnostics have not been written yet.
+    }
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    appVersion: app.getVersion(),
+    pid: process.pid,
+    logPath: autoWatchDiagnosticsFilePath ?? null,
+    recentEvents
+  };
 }
 
 async function dumpHangDiagnostics(reason: string, extra: Record<string, unknown> = {}) {
@@ -1134,14 +1189,14 @@ async function bootstrap() {
 
   await syncAutostart();
   updateTray();
-  watchController.start();
-  startRendererHeartbeatMonitor();
-
   const startupSimulationPreset = getStartupSimulationPreset();
 
   if (startupSimulationPreset) {
     await applySimulationPreset(startupSimulationPreset);
   }
+
+  watchController.start();
+  startRendererHeartbeatMonitor();
 
   if (!shouldStartHidden()) {
     await ensureWindow(true);
@@ -1185,6 +1240,17 @@ app.on("window-all-closed", () => {
 });
 
 ipcMain.handle("desktop:get-state", async () => desktopState);
+ipcMain.handle("desktop:get-diagnostics", async () => readDesktopDiagnostics());
+ipcMain.handle("desktop:clear-diagnostics", async () => {
+  if (autoWatchDiagnosticsFilePath) {
+    await fs.writeFile(autoWatchDiagnosticsFilePath, "", { mode: 0o600 });
+  }
+  return readDesktopDiagnostics();
+});
+ipcMain.handle("desktop:copy-diagnostics", async () => {
+  const snapshot = await readDesktopDiagnostics();
+  clipboard.writeText(JSON.stringify(snapshot, null, 2));
+});
 ipcMain.handle("desktop:get-api-headers", async () => ({
   "x-desktop-token": requestAuthToken
 }));
@@ -1251,6 +1317,14 @@ ipcMain.on("desktop:renderer-heartbeat", (_event, details: Record<string, unknow
 ipcMain.on("desktop:renderer-issue", (_event, details: Record<string, unknown>) => {
   lastRendererIssue = details;
   void dumpHangDiagnostics("renderer-issue", {
+    details
+  });
+});
+
+ipcMain.on("desktop:renderer-playback-event", (_event, details: Record<string, unknown>) => {
+  appendAutoWatchDiagnostic({
+    event: "renderer-playback",
+    at: typeof details.capturedAt === "string" ? details.capturedAt : new Date().toISOString(),
     details
   });
 });

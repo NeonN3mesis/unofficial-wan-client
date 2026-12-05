@@ -111,6 +111,16 @@ Or launch in background and trigger checks manually from the tray:
 npm run dev:desktop:background
 ```
 
+Run the deterministic desktop smoke test for the auto-watch launch and renderer player handoff:
+
+```bash
+npm run smoke:desktop
+```
+
+The desktop Settings panel includes a Diagnostics section for refreshing, copying, or clearing a
+sanitized report. Auto-watch diagnostics are stored locally at
+`~/.config/wan-show-floatplane-client/auto-watch-diagnostics.jsonl` and rotate at 2 MB.
+
 These Linux dev scripts launch Electron with `--no-sandbox` to avoid the local `chrome-sandbox` SUID requirement inside `node_modules/electron`.
 
 ## Local data and security

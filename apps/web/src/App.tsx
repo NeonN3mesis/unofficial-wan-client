@@ -13,6 +13,7 @@ import type {
   ChatMessage,
   ChatStreamEvent,
   DesktopPreferences,
+  DesktopDiagnosticsSnapshot,
   DesktopSimulationSettings,
   DesktopState,
   PlaybackSource,
@@ -84,6 +85,7 @@ export function App() {
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [session, setSession] = useState<SessionState | null>(null);
   const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DesktopDiagnosticsSnapshot | null>(null);
   const [liveState, setLiveState] = useState<WanLiveState | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [relayStatus, setRelayStatus] = useState<RelayStatus>("idle");
@@ -340,6 +342,7 @@ export function App() {
           }
 
           setDesktopState(nextDesktopState);
+          setDiagnostics(await window.desktopBridge.getDiagnostics());
           unsubscribeDesktop = window.desktopBridge.onStateChange((nextState) => {
             setDesktopState(nextState);
           });
@@ -841,6 +844,29 @@ export function App() {
     await window.desktopBridge?.quit();
   }
 
+  async function handleRefreshDiagnostics() {
+    const nextDiagnostics = await window.desktopBridge?.getDiagnostics();
+
+    if (nextDiagnostics) {
+      setDiagnostics(nextDiagnostics);
+      setFlash("Diagnostics refreshed.");
+    }
+  }
+
+  async function handleCopyDiagnostics() {
+    await window.desktopBridge?.copyDiagnostics();
+    setFlash("Sanitized diagnostics copied to the clipboard.");
+  }
+
+  async function handleClearDiagnostics() {
+    const nextDiagnostics = await window.desktopBridge?.clearDiagnostics();
+
+    if (nextDiagnostics) {
+      setDiagnostics(nextDiagnostics);
+      setFlash("Diagnostics cleared.");
+    }
+  }
+
   const handleRequestPlaybackSourceRefresh = useCallback(async () => {
     setPlaybackRecovery({
       state: "refreshing-source",
@@ -972,6 +998,10 @@ export function App() {
           onCancelConnect={() => void handleCancelConnect()}
           onCompleteConnect={() => void handleCompleteConnect()}
           onQuit={() => void handleQuitDesktop()}
+          diagnostics={diagnostics}
+          onClearDiagnostics={() => void handleClearDiagnostics()}
+          onCopyDiagnostics={() => void handleCopyDiagnostics()}
+          onRefreshDiagnostics={() => void handleRefreshDiagnostics()}
           onResetSimulation={() => void handleResetSimulation()}
           onRunCheckNow={() => void handleRunCheckNow()}
           onStartConnect={() => void handleStartConnect()}

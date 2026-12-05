@@ -153,6 +153,18 @@ export interface DesktopState {
   simulation: DesktopSimulationState;
 }
 
+export interface DesktopDiagnosticsSnapshot {
+  generatedAt: string;
+  appVersion: string;
+  pid: number;
+  logPath: string | null;
+  recentEvents: Array<{
+    event: string;
+    at: string;
+    details?: Record<string, unknown>;
+  }>;
+}
+
 export type ChatSendResult =
   | {
       status: "sent";

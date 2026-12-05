@@ -3,6 +3,7 @@ import type {
   DesktopPreferences,
   DesktopSimulationSettings,
   DesktopState,
+  DesktopDiagnosticsSnapshot,
   SessionState
 } from "@shared";
 
@@ -18,6 +19,10 @@ interface DesktopControlPanelProps {
   onResetSimulation: () => void;
   onRunCheckNow: () => void;
   onQuit: () => void;
+  diagnostics: DesktopDiagnosticsSnapshot | null;
+  onRefreshDiagnostics: () => void;
+  onCopyDiagnostics: () => void;
+  onClearDiagnostics: () => void;
   notificationPermission: NotificationPermission | "unsupported";
 }
 
@@ -74,6 +79,10 @@ export function DesktopControlPanel({
   onResetSimulation,
   onRunCheckNow,
   onQuit,
+  diagnostics,
+  onRefreshDiagnostics,
+  onCopyDiagnostics,
+  onClearDiagnostics,
   notificationPermission
 }: DesktopControlPanelProps) {
   const settings = desktopState?.settings;
@@ -326,6 +335,38 @@ export function DesktopControlPanel({
               />
               <span>Notify when metadata changes</span>
             </label>
+          </div>
+        </div>
+      ) : null}
+
+      {desktopState ? (
+        <div className="control-card">
+          <div className="control-card-header">
+            <div>
+              <p className="eyebrow">Diagnostics</p>
+              <h3>Understand launch and playback failures</h3>
+            </div>
+            <span className="status-pill is-active_window">
+              {diagnostics?.recentEvents.length ?? 0} recent events
+            </span>
+          </div>
+          <p className="control-copy">
+            The app records sanitized auto-watch and playback events locally. Use this report when
+            the client does not open, does not autoplay, or needs reconnecting.
+          </p>
+          <p className="control-copy">
+            Last event: {diagnostics?.recentEvents.at(-1)?.event ?? "No events recorded yet."}
+          </p>
+          <div className="control-actions">
+            <button className="ghost-button" onClick={onRefreshDiagnostics} type="button">
+              Refresh diagnostics
+            </button>
+            <button className="ghost-button" onClick={onCopyDiagnostics} type="button">
+              Copy report
+            </button>
+            <button className="ghost-button" onClick={onClearDiagnostics} type="button">
+              Clear report
+            </button>
           </div>
         </div>
       ) : null}
